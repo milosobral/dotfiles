@@ -5,6 +5,9 @@
 #   2. Installs missing command-line tools into ~/.local.
 #   3. Bootstraps the tmux plugin manager.
 #
+# On DRAC clusters (Trillium, Tamia, ...) it only does a small part of step 1:
+# bash stays the shell, and nothing is downloaded. See the "drac" block.
+#
 # zsh plugins (zinit) and nvim plugins (vim.pack) install themselves the
 # first time zsh / nvim starts.
 
@@ -19,6 +22,10 @@ case "$(hostname -s)" in
     cn-*|login-*) MACHINE=mila ;;
     *)            MACHINE=laptop ;;
 esac
+# DRAC clusters all set CC_CLUSTER; their host names follow no common pattern.
+if [ "$MACHINE" = laptop ] && [ -n "${CC_CLUSTER:-}" ]; then
+    MACHINE=drac
+fi
 
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -49,6 +56,28 @@ fetch_tar() {
 }
 
 # ---------------------------------------------------------------------------
+if [ "$MACHINE" = drac ]; then
+    say "DRAC cluster ($CC_CLUSTER): bash config and whyqueue only"
+    link bin/whyqueue "$BIN/whyqueue"
+
+    # One line at the end of ~/.bashrc loads bash/drac.bashrc. The site's own
+    # lines in ~/.bashrc are left alone.
+    hook=". \"\$HOME${DOTFILES#"$HOME"}/bash/drac.bashrc\"  # dotfiles"
+    if grep -qF "bash/drac.bashrc" "$HOME/.bashrc" 2>/dev/null; then
+        note "ok       ~/.bashrc already loads bash/drac.bashrc"
+    else
+        [ -e "$HOME/.bashrc" ] && cp -p "$HOME/.bashrc" "$HOME/.bashrc.bak-$STAMP" \
+            && note "backup   ~/.bashrc -> ~/.bashrc.bak-$STAMP"
+        printf '\n%s\n' "$hook" >> "$HOME/.bashrc"
+        note "added    one line to ~/.bashrc"
+    fi
+
+    git -C "$DOTFILES" config core.hooksPath hooks
+    say "Done. Open a new shell to pick everything up."
+    exit 0
+fi
+
+# ---------------------------------------------------------------------------
 say "Linking configs ($MACHINE)"
 link zsh/.zshrc      "$HOME/.zshrc"
 link zsh/.zshenv     "$HOME/.zshenv"
@@ -61,6 +90,7 @@ if [ "$MACHINE" = laptop ]; then
     link bin/mila-code-proxy      "$BIN/mila-code-proxy"
 else
     link bash/mila.bashrc "$HOME/.bashrc"
+    link bin/whyqueue     "$BIN/whyqueue"
 fi
 
 # ---------------------------------------------------------------------------

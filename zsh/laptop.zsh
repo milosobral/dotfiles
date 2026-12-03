@@ -39,8 +39,12 @@ export NVM_DIR="$HOME/.nvm"
 # Resources for the persistent mila-code job.
 MILA_JOB_FLAGS=(-c 8 --mem 32G --time=5-00:00:00 --partition=main-cpu)
 
-# Where the dotfiles repo is cloned on Mila.
+# Where the dotfiles repo is cloned on Mila and on the DRAC clusters.
 MILA_DOTFILES='~/dotfiles'
+
+# DRAC clusters that have a checkout, one name per home directory (Trillium
+# and Trillium GPU share theirs). They are reached from the Mila compute node.
+DRAC_HOSTS=(trillium tamia)
 
 # Single entry point for Mila. Run it in its own terminal window, outside the
 # local tmux. It:
@@ -131,7 +135,8 @@ dots-status() {
     fi
 }
 
-# Push the laptop's dotfiles to GitHub, then pull them on Mila.
+# Push the laptop's dotfiles to GitHub, then pull them on Mila and on every
+# DRAC cluster the Mila compute node has an open connection to.
 dots-sync() {
     if [[ -n "$(git -C "$DOTFILES" status --porcelain)" ]]; then
         echo "Uncommitted changes in $DOTFILES; commit them first:" >&2
@@ -142,4 +147,11 @@ dots-sync() {
     git -C "$DOTFILES" push || return 1
     ssh mila "git -C $MILA_DOTFILES pull --ff-only" || return 1
     echo "Mila is up to date. Open a new shell there (or re-run ./install.sh if files or tools were added)."
+
+    local host
+    for host in $DRAC_HOSTS; do
+        ssh -n mila-code "ssh -o BatchMode=yes -o ConnectTimeout=10 $host 'git -C $MILA_DOTFILES pull --ff-only'" 2>/dev/null \
+            && echo "$host is up to date." \
+            || echo "$host skipped: no open connection from the Mila node (run 'ssh $host' there once), or no checkout."
+    done
 }

@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""whyqueue: say in plain language why your Slurm jobs are still pending.
+
+    whyqueue              this cluster, a few lines per pending job
+    whyqueue -v           adds the priority breakdown and the fine print
+    whyqueue -s           one line per pending job
+    whyqueue --json       everything, machine-readable
+    whyqueue -a           also every cluster in $WHYQUEUE_CLUSTERS, over ssh
+    whyqueue -u someone   another user
+
+Read-only: it runs squeue, sinfo, sprio, sshare, `scontrol show` and
+`sacctmgr show`, and never submits, cancels or changes anything. It asks the
+scheduler about eight questions per run, so run it by hand, not in a loop.
+
+One file, Python 3.8+ standard library only. With -a it pipes itself to
+`python3 -` on the other clusters, so nothing has to be installed there; it
+only uses ssh connections that are already open (it never prompts).
+
+How "ahead of you" is counted: another user's pending job is ahead of yours
+when it could run on at least one of the same nodes (shared partition, GPU
+type, --constraint), is eligible now (reason Priority or Resources) and has a
+higher priority. Backfill can still start small or short jobs out of order,
+so read it as a rough place in line.
+"""
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+# Pending reasons under which a job is competing for resources right now.
+ELIGIBLE = {"Priority", "Resources"}
+
+# Plain words for the common reasons. QOS.../Assoc... limits are explained
+# from the actual limit values instead (see limit_details).
+REASONS = {
+    "Dependency": "it waits for another job to finish",
+    "DependencyNeverSatisfied": "its dependency can never be satisfied; cancel it",
+    "JobArrayTaskLimit": "the array's own %N throttle is reached",
+    "JobHeldUser": "it is held by you (scontrol release <jobid> to resume)",
+    "JobHeldAdmin": "an admin holds it",
+    "BeginTime": "its --begin time has not arrived",
+    "ReqNodeNotAvail": "nodes it needs are down or reserved (often a maintenance window)",
+    "Reservation": "it waits for its reservation to start",
+    "PartitionTimeLimit": "its time limit is longer than the partition allows",
+    "PartitionDown": "the partition is down",
+    "None": "the scheduler has not looked at it yet",
+}
+
+# sinfo states whose idle resources are really available.
+USABLE_STATES = {"idle", "mix", "alloc", "comp", "plnd"}
+
+
+# ---------------------------------------------------------------- utilities
+
+def run(*cmd):
+    """Output of a Slurm command, or '' (with a warning) if it fails."""
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             universal_newlines=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"whyqueue: could not run {cmd[0]}: {e}", file=sys.stderr)
+        return ""
+    if res.returncode != 0:
+        print(f"whyqueue: {' '.join(cmd)} failed: {res.stderr.strip()}", file=sys.stderr)
+        return ""
+    return res.stdout
+
+
+# squeue and sinfo fields are separated by a control character, because
+# constraints ("a100|l40s") and job names can contain any printable one.
+SEP = "\x1f"
+
+
+def rows(out, nfields, sep="|"):
+    """Lines of `nfields` delimited fields."""
+    for line in out.split("\n"):
+        parts = line.split(sep)
+        if len(parts) >= nfields:
+            yield [p.strip() for p in parts[:nfields]]
+
+
+def fields(*names):
+    """A squeue/sinfo -O format string."""
+    return ",".join(f"{name}:{SEP}" for name in names)
+
+
+def num(s, default=0.0):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return default
+
+
+def big(x):
+    """1234567 -> '1.23M', 45699 -> '45.7k'."""
+    x = float(x)
+    for limit, suffix in ((1e6, "M"), (1e3, "k")):
+        if abs(x) >= limit:
+            return f"{x / limit:.3g}{suffix}"
+    return f"{x:.0f}"
+
+
+def plural(count, word):
+    return f"{count:,} {word}{'' if count == 1 else 's'}"
+
+
+def times(x):
+    return "far over" if x is None else f"{x:.1f}×"
+
+
+def slurm_days(s):
+    """'7-00:00:00' -> '7 days'."""
+    m = re.fullmatch(r"(?:(\d+)-)?(\d+):(\d+):(\d+)", s or "")
+    if not m:
+        return s or "?"
+    hours = int(m.group(1) or 0) * 24 + int(m.group(2))
+    return plural(hours // 24, "day") if hours % 24 == 0 else plural(hours, "hour")
+
+
+def when(iso, now):
+    """'2026-12-03T13:05:18' -> 'Thu 13:05 (in 49m)'."""
+    try:
+        t = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    mins = int((t - now).total_seconds() // 60)
+    if mins < 1:
+        return f"{t:%a %H:%M} (any moment)"
+    d, rest = divmod(mins, 1440)
+    h, m = divmod(rest, 60)
+    span = f"{d}d {h}h" if d else f"{h}h{m:02d}m" if h else f"{m}m"
+    return f"{t:%a %H:%M} (in {span})"
+
+
+def expand_hostlist(s):
+    """'cn-a[001-003,7],cn-b2' -> ['cn-a001', 'cn-a002', 'cn-a003', 'cn-a7', 'cn-b2']."""
+    hosts = []
+    for prefix, ranges, single in re.findall(r"([^,\[]+)\[([^\]]+)\]|([^,\[]+)", s or ""):
+        if single:
+            hosts.append(single)
+            continue
+        for r in ranges.split(","):
+            lo, _, hi = r.partition("-")
+            for i in range(int(lo), int(hi or lo) + 1):
+                hosts.append(f"{prefix}{i:0{len(lo)}d}")
+    return hosts
+
+
+def array_size(spec):
+    """Tasks left in a pending array record: '3-99%14' -> (97, '14')."""
+    if spec in ("", "N/A"):
+        return 1, ""
+    spec, _, throttle = spec.partition("%")
+    count = 0
+    for r in spec.strip("[]").split(","):
+        m = re.fullmatch(r"(\d+)(?:-(\d+)(?::(\d+))?)?", r)
+        if not m:
+            count += 1
+        else:
+            lo, hi, step = int(m.group(1)), int(m.group(2) or m.group(1)), int(m.group(3) or 1)
+            count += (hi - lo) // step + 1
+    return count, throttle
+
+
+GPU_RE = re.compile(r"gpu(?::([A-Za-z][\w.\-]*))?[:=](\d+)")
+
+
+def gpu_request(per_job, per_node, per_task, nodes, tasks):
+    """(type or None, total GPUs) for a job; (None, 0) if it asks for none."""
+    for spec, mult in ((per_node, nodes), (per_task, tasks), (per_job, 1)):
+        m = GPU_RE.search(spec or "")
+        if m:
+            return m.group(1), int(m.group(2)) * max(1, mult)
+    return None, 0
+
+
+def features_ok(expr, feats):
+    """Does a node with features `feats` satisfy a --constraint expression?
+
+    Understands names joined by & and | with parentheses. Anything fancier
+    (brackets, counts) is assumed to match, so competitors are over- rather
+    than under-counted.
+    """
+    if not expr or expr in ("(null)", "N/A"):
+        return True
+    if re.search(r"[^\w&|()\-.]", expr):
+        return True
+    py = re.sub(r"[\w\-.]+", lambda m: str(m.group(0) in feats), expr)
+    try:  # only True / False / and / or / parentheses are left
+        return bool(eval(py.replace("&", " and ").replace("|", " or "), {"__builtins__": {}}))
+    except Exception:
+        return True
+
+
+# ------------------------------------------------------- reading the cluster
+
+def load_config():
+    cfg = {}
+    for line in run("scontrol", "show", "config").splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            cfg[key.strip()] = value.strip()
+    return cfg
+
+
+def load_nodes():
+    """name -> {parts, gpus {type: n}, gpus_used, cpus, cpus_idle, usable, features}."""
+    out = run("sinfo", "-h", "-N", "-O", fields(
+        "NodeHost", "Partition", "Gres", "GresUsed", "StateCompact", "CPUsState", "Features"))
+    nodes = {}
+    for host, part, gres, used, state, cpus, feats in rows(out, 7, SEP):
+        node = nodes.setdefault(host, {"parts": set()})
+        node["parts"].add(part.rstrip("*"))
+        cpu = [int(num(x)) for x in cpus.split("/")] + [0] * 4  # alloc/idle/other/total
+        node.update(
+            gpus={t: int(c) for t, c in re.findall(r"gpu:([^:(,]+):(\d+)", gres)},
+            gpus_used={t: int(c) for t, c in re.findall(r"gpu:([^:(,]+):(\d+)", used)},
+            cpus=cpu[3], cpus_idle=cpu[1],
+            usable=state.rstrip("*~#!%$@^-+") in USABLE_STATES,
+            features=set(feats.split(",")) if feats not in ("", "(null)") else set())
+    return nodes
+
+
+def load_pending():
+    """Every pending job on the cluster; an array's pending tasks are one record."""
+    out = run("squeue", "-h", "-t", "PD", "-O", fields(
+        "JobID", "ArrayJobID", "ArrayTaskID", "UserName", "Account", "QOS", "Partition",
+        "tres-per-job", "tres-per-node", "tres-per-task", "NumNodes", "NumTasks", "NumCPUs",
+        "Reason", "PriorityLong", "Feature", "StartTime", "Name"))
+    jobs = []
+    for (jid, aid, task_spec, user, account, qos, parts, per_job, per_node, per_task,
+         nnodes, ntasks, ncpus, reason, prio, feat, start, name) in rows(out, 18, SEP):
+        tasks, throttle = array_size(task_spec)
+        gpu_type, gpus = gpu_request(per_job, per_node, per_task,
+                                     int(num(nnodes, 1)), int(num(ntasks, 1)))
+        jobs.append({
+            "id": aid if aid not in ("", "N/A") else jid.split("_")[0],
+            "jobid": jid, "user": user, "account": account, "qos": qos, "name": name,
+            "parts": frozenset(parts.split(",")), "constraint": feat,
+            "tasks": tasks, "throttle": throttle,
+            "gpu_type": gpu_type, "gpus": gpus, "cpus": int(num(ncpus)),
+            # "ReqNodeNotAvail, UnavailableNodes:..." -> "ReqNodeNotAvail"
+            "reason": reason.split(",")[0], "reason_full": reason,
+            "priority": num(prio), "start": start if "T" in start else None})
+    return jobs
+
+
+def load_running(user):
+    """The user's running jobs: array id, account, partition, CPUs, GPUs, nodes."""
+    out = run("squeue", "-h", "-u", user, "-t", "R", "-O", fields(
+        "ArrayJobID", "JobID", "Account", "QOS", "Partition", "NumCPUs", "tres-alloc", "NodeList"))
+    jobs = []
+    for aid, jid, account, qos, part, ncpus, tres, nodelist in rows(out, 8, SEP):
+        m = re.search(r"gres/gpu=(\d+)", tres)
+        jobs.append({"id": aid if aid not in ("", "N/A") else jid, "account": account,
+                     "qos": qos, "part": part, "cpus": int(num(ncpus)),
+                     "gpus": int(m.group(1)) if m else 0,
+                     "nodes": expand_hostlist(nodelist)})
+    return jobs
+
+
+SPRIO_PARTS = ("fairshare", "age", "partition", "qos", "jobsize", "site", "tres", "nice")
+
+
+def load_sprio():
+    """(jobid, partition) -> {component: points, 'total': points}."""
+    out = run("sprio", "-h", "-o", "%i|%r|%Y|%F|%A|%P|%Q|%J|%S|%T|%N")
+    table = {}
+    for jid, part, total, fs, age, prt, qos, size, site, tres, nice in rows(out, 11):
+        tres_points = sum(num(v) for v in re.findall(r"=([\d.]+)", tres))
+        comp = dict(zip(SPRIO_PARTS, (num(fs), num(age), num(prt), num(qos), num(size),
+                                      num(site), tres_points, -num(nice))))
+        comp["total"] = num(total)
+        table[(jid.split("_")[0], part)] = comp
+    return table
+
+
+def breakdown(job, sprio, prefer=()):
+    for part in list(prefer) + sorted(job["parts"]):
+        for jid in (job["jobid"].split("_")[0], job["id"]):
+            if (jid, part) in sprio:
+                return sprio[(jid, part)]
+    return None
+
+
+def load_fairshare(user, cfg):
+    """One entry per account the user can submit under."""
+    cols = "Account,User,NormShares,EffectvUsage,FairShare,LevelFS"
+    mine = [r for r in rows(run("sshare", "-U", "-u", user, "-P", "-n", "-o", cols), 6)
+            if r[1] == user]
+    if not mine:
+        return []
+    accounts = ",".join(sorted({r[0] for r in mine}))
+    groups = {r[0]: r for r in rows(run("sshare", "-A", accounts, "-P", "-n", "-o", cols), 6)
+              if not r[1]}
+    weight = num(cfg.get("PriorityWeightFairShare"))
+    result = []
+    for account, _, share, usage, factor, _ in mine:
+        share, usage, factor = num(share), num(usage), num(factor)
+        entry = {"account": account,
+                 # Your part of the group's recent usage, against your slice of the group.
+                 "you_vs_slice": usage / share if share else None,
+                 "slice_of_group": share, "factor": factor, "points": weight * factor}
+        g = groups.get(account)
+        # A group that owns the whole cluster (Mila) has nothing to be compared with.
+        if g and num(g[3]) < 0.999 and num(g[2]):
+            entry["group_share_of_cluster"] = num(g[2])
+            entry["group_vs_share"] = num(g[3]) / num(g[2])
+        result.append(entry)
+    return result
+
+
+# ----------------------------------------------------------------- analysis
+
+class Pools:
+    """Which nodes each pending job could run on, and which jobs share nodes."""
+
+    def __init__(self, nodes):
+        self.nodes, self._pool, self._overlap = nodes, {}, {}
+
+    @staticmethod
+    def key(job):
+        return (job["parts"], job["gpus"] > 0, job["gpu_type"], job["constraint"])
+
+    def of(self, job):
+        key = self.key(job)
+        if key not in self._pool:
+            parts, wants_gpu, gpu_type, constraint = key
+            self._pool[key] = frozenset(
+                name for name, nd in self.nodes.items()
+                if nd["parts"] & parts
+                and (not wants_gpu or (nd["gpus"].get(gpu_type) if gpu_type else nd["gpus"]))
+                and features_ok(constraint, nd["features"]))
+        return self._pool[key]
+
+    def overlap(self, a, b):
+        key = (self.key(a), self.key(b))
+        if key not in self._overlap:
+            self._overlap[key] = bool(self.of(a) & self.of(b))
+        return self._overlap[key]
+
+
+def supply(job, pool, nodes, running):
+    """What exists and what is free right now on the nodes a job could use."""
+    usable = [nodes[n] for n in pool if nodes[n]["usable"]]
+    info = {"nodes": len(pool), "partitions": ",".join(sorted(job["parts"]))}
+    if job["gpus"]:
+        def count(nd, field):
+            d = nd[field]
+            return d.get(job["gpu_type"], 0) if job["gpu_type"] else sum(d.values())
+        total = sum(count(nodes[n], "gpus") for n in pool)
+        used = sum(count(nodes[n], "gpus_used") for n in pool)
+        free = sum(count(nd, "gpus") - count(nd, "gpus_used") for nd in usable)
+        types = sorted({t for n in pool for t in nodes[n]["gpus"]})
+        info.update(unit="GPU", total=total, free=free, unavailable=total - used - free,
+                    what="+".join([job["gpu_type"]] if job["gpu_type"] else types) or "gpu",
+                    you_hold=sum(r["gpus"] for r in running if pool.intersection(r["nodes"])))
+    else:
+        total = sum(nodes[n]["cpus"] for n in pool)
+        info.update(unit="CPU", total=total, free=sum(nd["cpus_idle"] for nd in usable),
+                    what="cpu", idle_nodes=sum(1 for nd in usable if nd["cpus_idle"] == nd["cpus"]),
+                    you_hold=sum(r["cpus"] for r in running if pool.intersection(r["nodes"])))
+    return info
+
+
+LIMIT_SCOPES = (  # (text in the reason, what it means, sacctmgr columns)
+    ("PerUser", "per user", "MaxTRESPU,MaxJobsPU,MaxSubmitPU,MaxTRESRunMinsPU"),
+    ("PerAccount", "per account", "MaxTRESPA,MaxJobsPA,MaxSubmitPA,MaxTRESRunMinsPA"),
+    ("Grp", "for the whole group", "GrpTRES,GrpJobs,GrpSubmit,GrpTRESRunMins,GrpTRESMins,GrpWall"),
+    ("", "per job", "MaxTRES,MaxTRESPerNode,MaxTRESMins,MaxWall"),
+)
+
+
+def limit_details(job, user, running):
+    """For a QOS.../Assoc... reason, the limits that apply, in the scheduler's own terms."""
+    reason = job["reason"]
+    if not reason.startswith(("QOS", "Assoc")):
+        return None
+    scope, columns = next((s, c) for key, s, c in LIMIT_SCOPES if key in reason)
+    if "Jobs" in reason and "PerUser" not in reason and "PerAccount" not in reason \
+            and "Grp" not in reason:
+        scope, columns = "on your jobs", "MaxJobs,MaxSubmit"
+    names = columns.split(",")
+    found = []
+
+    def collect(label, values):
+        shown = [f"{n} {v}" for n, v in zip(names, values) if v]
+        if shown:
+            found.append(f"{label}: " + ", ".join(shown))
+
+    if reason.startswith("QOS"):
+        # The limit can sit on the job's QOS or on the QOS attached to its partition.
+        wanted = {job["qos"]}
+        for line in run("scontrol", "show", "partition", "-o").splitlines():
+            name, qos = re.search(r"PartitionName=(\S+)", line), re.search(r"\bQoS=(\S+)", line)
+            if name and qos and name.group(1) in job["parts"] and qos.group(1) != "N/A":
+                wanted.add(qos.group(1))
+        out = run("sacctmgr", "-nP", "show", "qos", f"format=Name,{columns}")
+        for name, *values in rows(out, len(names) + 1):
+            if name in wanted:
+                collect(f"QOS {name}", values)
+    else:
+        out = run("sacctmgr", "-nP", "show", "assoc", f"account={job['account']}",
+                  f"format=User,{columns}")
+        for who, *values in rows(out, len(names) + 1):
+            if who in ("", user):
+                collect(f"account {job['account']}" + (f", user {who}" if who else ""), values)
+
+    there = [r for r in running if r["part"] in job["parts"]]
+    return {"scope": scope, "limits": found,
+            "running": {"jobs": len(running), "cpus": sum(r["cpus"] for r in running),
+                        "gpus": sum(r["gpus"] for r in running),
+                        "jobs_same_partition": len(there),
+                        "cpus_same_partition": sum(r["cpus"] for r in there),
+                        "gpus_same_partition": sum(r["gpus"] for r in there)}}
+
+
+def analyse(user):
+    now = datetime.now()
+    cfg = load_config()
+    nodes = load_nodes()
+    pending = load_pending()
+    running = load_running(user)
+    sprio = load_sprio()
+    pools = Pools(nodes)
+
+    mine = sorted((j for j in pending if j["user"] == user),
+                  key=lambda j: (-j["priority"], j["id"]))
+    others = [j for j in pending if j["user"] != user]
+    running_by_id = defaultdict(int)
+    for r in running:
+        running_by_id[r["id"]] += 1
+    bf_cap = re.search(r"bf_max_job_user=(\d+)", cfg.get("SchedulerParameters", ""))
+    limit_cache = {}
+
+    jobs = []
+    for j in mine:
+        pool = pools.of(j)
+        rivals = [o for o in others if pools.overlap(j, o)]
+        ahead = [o for o in rivals if o["reason"] in ELIGIBLE and o["priority"] > j["priority"]]
+        yours_ahead = [m for m in mine if m is not j and m["reason"] in ELIGIBLE
+                       and pools.overlap(j, m)
+                       and (m["priority"] > j["priority"]
+                            or (m["priority"] == j["priority"] and m["id"] < j["id"]))]
+        me = breakdown(j, sprio)
+        theirs = [b for o in ahead for b in [breakdown(o, sprio, sorted(j["parts"]))] if b]
+        median = ({k: statistics.median(b[k] for b in theirs) for k in theirs[0]}
+                  if theirs else None)
+        gap = None
+        if me and median and median["total"] > me["total"]:
+            diffs = {k: median[k] - me[k] for k in SPRIO_PARTS}
+            gap = max(diffs, key=diffs.get)
+        key = (j["reason"], j["qos"], j["account"], j["parts"])
+        if key not in limit_cache:
+            limit_cache[key] = limit_details(j, user, running)
+        jobs.append({
+            "id": j["id"], "name": j["name"], "account": j["account"], "qos": j["qos"],
+            "partitions": sorted(j["parts"]), "tasks_pending": j["tasks"],
+            "tasks_running": running_by_id[j["id"]], "array_throttle": j["throttle"],
+            "gpus_per_task": j["gpus"], "gpu_type": j["gpu_type"], "cpus_per_task": j["cpus"],
+            "constraint": j["constraint"] if j["constraint"] not in ("(null)", "N/A") else "",
+            "reason": j["reason"], "reason_full": j["reason_full"],
+            "priority": j["priority"], "priority_parts": me,
+            "ahead": {"jobs": sum(o["tasks"] for o in ahead),
+                      "users": len({o["user"] for o in ahead}),
+                      "gpus": sum(o["tasks"] * o["gpus"] for o in ahead),
+                      "cpus": sum(o["tasks"] * o["cpus"] for o in ahead),
+                      "yours": sum(m["tasks"] for m in yours_ahead),
+                      "median_priority_parts": median,
+                      "highest_priority": max((o["priority"] for o in ahead), default=None),
+                      "not_ahead": sum(o["tasks"] for o in rivals) - sum(o["tasks"] for o in ahead)},
+            "gap": gap, "supply": supply(j, pool, nodes, running),
+            "limit": limit_cache[key], "estimated_start": j["start"]})
+
+    return {
+        "cluster": cfg.get("ClusterName", "?"), "user": user,
+        "time": now.strftime("%Y-%m-%dT%H:%M:%S"),
+        "fairshare": load_fairshare(user, cfg),
+        "usage_half_life": slurm_days(cfg.get("PriorityDecayHalfLife")),
+        "backfill_jobs_per_user": int(bf_cap.group(1)) if bf_cap else None,
+        "running_jobs": len(running), "jobs": jobs}
+
+
+# ---------------------------------------------------------------- rendering
+
+class Style:
+    on = False
+
+
+def bold(s):
+    return f"\033[1m{s}\033[0m" if Style.on else s
+
+
+def dim(s):
+    return f"\033[2m{s}\033[0m" if Style.on else s
+
+
+GAP_WORDS = {"fairshare": "fair-share", "age": "time already spent waiting",
+             "partition": "partition priority", "qos": "QOS priority",
+             "jobsize": "job size", "tres": "the resources asked for",
+             "site": "site-set priority", "nice": "nice value"}
+
+
+def asks(job):
+    if job["gpus_per_task"]:
+        return f"{job['gpus_per_task']}× {job['gpu_type'] or 'any'} GPU"
+    return plural(job["cpus_per_task"], "CPU")
+
+
+def why(job):
+    """The one-sentence verdict for a pending job."""
+    reason, ahead, sup = job["reason"], job["ahead"], job["supply"]
+    if job["limit"]:
+        return f"a limit {job['limit']['scope']} is reached ({reason})"
+    if reason not in ELIGIBLE:
+        return REASONS.get(reason, f"{job['reason_full']} (see JOB REASON CODES in `man squeue`)")
+    if not ahead["jobs"]:
+        return (f"nobody else is ahead for these nodes; it waits for {sup['unit']}s to free up"
+                + (" (your own earlier jobs go first)" if ahead["yours"] else ""))
+    asked = ahead["gpus"] if sup["unit"] == "GPU" else ahead["cpus"]
+    return (f"{plural(ahead['jobs'], 'job')} from {plural(ahead['users'], 'other user')} "
+            f"(asking {asked:,} {sup['unit']}s) have higher priority for the same nodes")
+
+
+def gap_line(job):
+    me, median = job["priority_parts"], job["ahead"]["median_priority_parts"]
+    if not (job["gap"] and me and median):
+        return None
+    k = job["gap"]
+    return (f"mostly {GAP_WORDS[k]}: you have {big(me[k])} points there, the median job "
+            f"ahead has {big(median[k])} (total {big(me['total'])} vs {big(median['total'])})")
+
+
+def supply_line(job):
+    s = job["supply"]
+    text = f"{s['what']} in {s['partitions']}: {s['free']:,} of {s['total']:,} {s['unit']}s free"
+    if s.get("unavailable"):
+        text += f", {s['unavailable']:,} idle on down or reserved nodes"
+    if "idle_nodes" in s:
+        text += f", {plural(s['idle_nodes'], 'whole node')} idle of {s['nodes']:,}"
+    if s["you_hold"]:
+        text += f"; you hold {s['you_hold']:,}"
+    return text
+
+
+def start_line(job, report, now):
+    start = when(job["estimated_start"], now)
+    if start:
+        return f"{start}, Slurm's estimate (it moves as jobs end early or others arrive)"
+    if job["reason"] not in ELIGIBLE:
+        return None
+    cap = report["backfill_jobs_per_user"]
+    if cap and len(report["jobs"]) > cap:
+        return f"no estimate; this cluster plans ahead for only {cap} jobs per user at a time"
+    return "no estimate yet; Slurm has not planned this job"
+
+
+def breakdown_line(b):
+    parts = [f"{GAP_WORDS[k]} {big(b[k])}" for k in SPRIO_PARTS if round(b[k])]
+    return f"{big(b['total'])} = " + " + ".join(parts)
+
+
+def merge_similar(jobs):
+    """Jobs that get the same verdict are shown once."""
+    merged = {}
+    for j in jobs:
+        key = (j["account"], tuple(j["partitions"]), asks(j), j["constraint"], why(j), j["gap"])
+        merged.setdefault(key, []).append(j)
+    return list(merged.values())
+
+
+def render_short(report, label):
+    for j in report["jobs"]:
+        print(" ".join([
+            label, j["id"], j["reason"], f"tasks={j['tasks_pending']}",
+            f"ahead={j['ahead']['jobs']}", f"gap={j['gap'] or '-'}",
+            f"free={j['supply']['free']}/{j['supply']['total']}{j['supply']['unit'].lower()}",
+            f"start={j['estimated_start'] or '-'}", j["name"]]))
+    if not report["jobs"]:
+        print(f"{label} nothing pending ({report['running_jobs']} running)")
+
+
+def render(report, label, verbose):
+    now = datetime.strptime(report["time"], "%Y-%m-%dT%H:%M:%S")
+    jobs = report["jobs"]
+    tasks = sum(j["tasks_pending"] for j in jobs)
+    n_jobs = len({j["id"] for j in jobs})
+    counts = (f"{plural(tasks, 'task')} pending in {plural(n_jobs, 'job')}" if jobs
+              else "nothing pending")
+    print(bold(f"━━ {label} · {report['user']} · {counts}, {report['running_jobs']} running"))
+
+    for group in merge_similar(jobs):
+        j = group[0]
+        ids = list(dict.fromkeys(g["id"] for g in group))
+        similar = " (and similar)" if len(ids) > 1 else ""
+        ids = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+        n_tasks = sum(g["tasks_pending"] for g in group)
+        what = [plural(n_tasks, "task"), asks(j) + " each", ",".join(j["partitions"])]
+        if j["constraint"]:
+            what.append(f"constraint {j['constraint']}")
+        if len(report["fairshare"]) > 1:
+            what.append(f"account {j['account']}")
+        if j["array_throttle"]:
+            what.append(f"{j['tasks_running']} running of max {j['array_throttle']}")
+        print(f"  {bold(ids)}  {j['name'][:40]}" + similar)
+        print(dim(f"    {' · '.join(what)}"))
+        print(f"    why    {why(j)}")
+        if j["limit"]:
+            for line in j["limit"]["limits"] or ["(could not read the limit values)"]:
+                print(f"    limit  {line}")
+            r = j["limit"]["running"]
+            print(f"    usage  you are running {r['gpus_same_partition']:,} GPUs and "
+                  f"{r['cpus_same_partition']:,} CPUs in {plural(r['jobs_same_partition'], 'job')} "
+                  f"in this partition ({r['gpus']:,} GPUs, {r['cpus']:,} CPUs, "
+                  f"{plural(r['jobs'], 'job')} on the whole cluster)")
+        elif j["reason"] in ELIGIBLE:
+            if gap_line(j):
+                print(f"    gap    {gap_line(j)}")
+            print(f"    now    {supply_line(j)}")
+        start = start_line(min(group, key=lambda g: g["estimated_start"] or "9"), report, now)
+        if start:
+            print(f"    start  {start}")
+        if verbose and j["priority_parts"]:
+            print(dim(f"    you    {breakdown_line(j['priority_parts'])}"))
+            if j["ahead"]["median_priority_parts"]:
+                print(dim(f"    median ahead  {breakdown_line(j['ahead']['median_priority_parts'])}"
+                          f"; highest {big(j['ahead']['highest_priority'])}"))
+            print(dim(f"    also waiting for these nodes: {j['ahead']['not_ahead']:,} jobs with "
+                      "lower priority or not eligible yet (dependency, held, limits)"))
+
+    if report["fairshare"] and (jobs or verbose):
+        print("  fair-share")
+        for f in report["fairshare"]:
+            text = f"    {f['account']}: "
+            if "group_vs_share" in f:
+                text += f"the group has used {times(f['group_vs_share'])} its share of the cluster; "
+            text += (f"you have used {times(f['you_vs_slice'])} your slice of the group; "
+                     f"factor {f['factor']:.3f} = {big(f['points'])} points")
+            print(text)
+        print(dim(f"    Above 1× means over-used. The factor (0 to 1) ranks you among all users; "
+                  f"recorded usage halves every {report['usage_half_life']}."))
+    if verbose:
+        print(dim("  'Ahead' counts other users' eligible jobs with higher priority that can use at\n"
+                  "  least one of the same nodes (partition, GPU type, --constraint). Backfill can\n"
+                  "  still start small or short jobs out of order: a rough place in line."))
+    print()
+
+
+# ------------------------------------------------------------- all clusters
+
+def remote(host, flags):
+    """Run this same file on another cluster through an already-open ssh connection."""
+    with open(os.path.realpath(__file__)) as source:
+        try:
+            res = subprocess.run(
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+                 "python3", "-", "--json"] + flags,
+                stdin=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                universal_newlines=True, timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return {"cluster": host, "error": str(e)}
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        err = (res.stderr.strip().splitlines() or ["no output"])[-1]
+        if res.returncode == 255:
+            err = f"no open ssh connection (log in once with: ssh {host})"
+        return {"cluster": host, "error": err}
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Say in plain language why your Slurm jobs are pending. Read-only.")
+    ap.add_argument("-u", "--user", help="look at another user's jobs (this cluster only)")
+    ap.add_argument("-a", "--all", action="store_true",
+                    help="also ask every cluster listed in $WHYQUEUE_CLUSTERS, over ssh")
+    ap.add_argument("-v", "--verbose", action="store_true",
+                    help="add the priority breakdown and the fine print")
+    out = ap.add_mutually_exclusive_group()
+    out.add_argument("-s", "--short", action="store_true", help="one line per pending job")
+    out.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--no-color", action="store_true")
+    args = ap.parse_args()
+    if args.all and args.user:
+        ap.error("-u only works on this cluster (user names differ between clusters)")
+    Style.on = sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ
+
+    reports = []  # (label, report)
+    if shutil.which("squeue"):
+        user = args.user or os.environ.get("USER") or getpass.getuser()
+        reports.append((None, analyse(user)))
+    elif not args.all:
+        sys.exit("whyqueue: no Slurm here (squeue not found). Use -a to ask your other clusters.")
+    if args.all:
+        hosts = os.environ.get("WHYQUEUE_CLUSTERS", "").split()
+        if not hosts:
+            print("whyqueue: WHYQUEUE_CLUSTERS is empty, so -a has no other cluster to ask.",
+                  file=sys.stderr)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            reports += zip(hosts, pool.map(lambda h: remote(h, []), hosts))
+
+    if args.json:
+        data = [r for _, r in reports]
+        json.dump(data if args.all else data[0], sys.stdout, indent=1)
+        print()
+        return
+    for host, report in reports:
+        label = host or report["cluster"]
+        if "error" in report:
+            print(f"{label} unavailable: {report['error']}" if args.short
+                  else bold(f"━━ {label} · ") + f"unavailable: {report['error']}\n")
+        elif args.short:
+            render_short(report, label)
+        else:
+            render(report, label, args.verbose)
+
+
+if __name__ == "__main__":
+    main()
