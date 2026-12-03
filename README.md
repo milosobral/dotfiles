@@ -1,66 +1,55 @@
-# Dotfiles Setup
+# Dotfiles
 
-These are my personal configuration files for Alacritty, tmux, Neovim, Zsh, and Powerlevel10k, along with JetBrainsMono Nerd Font.
+Terminal setup shared between the laptop and the Mila cluster: zsh
+(Powerlevel10k, zinit), tmux, Neovim and Alacritty.
 
-## Installation
-
-To set up the environment on any machine, follow these steps:
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/your-username/dotfiles.git
-   ```
-
-2. Navigate into the directory and run the setup script:
-   ```bash
-   cd dotfiles
-   ./setup.sh
-   ```
-
-3. After installation, change your terminal font to **JetBrainsMono Nerd Font** in your terminal settings.
-
-4. Restart your terminal for all changes to take effect.
-
-## Included Configurations
-
-This setup includes configuration files for the following tools:
-
-- **Alacritty**: Terminal emulator configuration.
-- **tmux**: Terminal multiplexer configuration.
-- **Neovim**: Custom Neovim setup with plugins and shortcuts.
-- **Zsh & Powerlevel10k**: Zsh configuration with the Powerlevel10k prompt for a beautiful terminal experience.
-
-## Customizations
-
-### Alacritty
-
-The Alacritty configuration includes customizations for appearance, font, and keybindings. After setup, ensure your font is set to **JetBrainsMono Nerd Font**. You can adjust the font size in `alacritty.toml`.
-
-### tmux
-
-The `tmux` configuration file (`.tmux.conf`) includes shortcuts for better terminal management. You can customize it further to fit your workflow.
-
-### Neovim
-
-The Neovim configuration (`init.lua` or `init.vim`) contains basic settings, plugin installations, and keybindings. Feel free to modify it for your personal preference.
-
-### Zsh and Powerlevel10k
-
-Zsh is configured with the Powerlevel10k theme. After installation, you might want to configure your prompt by running:
+## Install on a machine
 
 ```bash
-p10k configure
+git clone git@github.com:milosobral/dotfiles.git ~/dotfiles
+cd ~/dotfiles && ./install.sh
 ```
 
-This will guide you through personalizing the prompt with various styles and features.
+`install.sh` is safe to re-run and needs no sudo. It:
 
-## Font Installation
+1. symlinks the configs into place, backing up any real file it replaces;
+2. installs missing tools into `~/.local` (nvim, fzf, zoxide, ripgrep, fd);
+3. bootstraps the tmux plugin manager and enables the commit guard.
 
-The setup script automatically installs **JetBrainsMono Nerd Font**, which is required for proper rendering of icons in Powerlevel10k and other tools. The font is installed to `~/.local/share/fonts` and the system font cache is refreshed.
+zsh plugins and nvim plugins install themselves on first launch. Then fill in
+`~/.secrets.zsh` (created from `secrets.zsh.example`) and open a new shell.
 
-Make sure to set **JetBrainsMono Nerd Font** as your terminal font after installation.
+## Layout
 
-## Additional Notes
+| Path | What | Where it is used |
+|---|---|---|
+| `zsh/.zshrc` | Shared shell config | everywhere |
+| `zsh/laptop.zsh` | conda, nvm, Mila helpers (`mila-attach`, `fwd`, `dots-sync`) | laptop |
+| `zsh/mila.zsh` | Slurm aliases and helpers | Mila nodes |
+| `bash/mila.bashrc` | Hands interactive bash over to zsh | Mila nodes |
+| `tmux/tmux.conf` | Shared tmux config, with a `%if` block for Mila | everywhere |
+| `nvim/` | Neovim config | everywhere |
+| `alacritty/` | Terminal config | laptop |
+| `bin/mila-code-proxy` | ssh proxy that finds the running `mila-code` job | laptop |
+| `secrets.zsh.example` | Template for the untracked `~/.secrets.zsh` | everywhere |
+| `hooks/pre-commit` | Refuses commits that look like they add a secret | everywhere |
 
-- Ensure you restart your terminal after installation to apply all the changes.
-- You can customize each configuration file as needed to fit your environment and workflow.
+The shared `.zshrc` picks `laptop.zsh` or `mila.zsh` from the hostname.
+
+## Daily use
+
+| Command | Where | What it does |
+|---|---|---|
+| `mila-attach` | laptop, in its own terminal window | Mila login if needed, starts the `mila-code` job if none runs, attaches to the tmux on the compute node |
+| `fwd 8080` | laptop | Forwards a port from the compute node over the existing connection |
+| `dots-sync` | laptop | Pushes the dotfiles and pulls them on Mila |
+| `dots-status` | laptop | Says whether Mila and the laptop are on the same commit |
+| prefix `Ctrl+s` / `Ctrl+r` | tmux | Save / restore the tmux layout (also auto-saved every 15 minutes) |
+
+## Changing a config
+
+The live files are symlinks into this repo, so edit them in place, commit,
+then run `dots-sync`. Re-run `./install.sh` on the other machine only when a
+new file or tool was added.
+
+Secrets never go in the repo: put them in `~/.secrets.zsh` on each machine.

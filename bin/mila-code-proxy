@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+port="${2:-22}"
+
+node="$(
+  ssh -n -o BatchMode=yes -o RequestTTY=no mila 'squeue --me --name=mila-code --states=RUNNING --noheader --format=%N' |
+  awk 'NF { print $1; exit }'
+)"
+
+if [[ -z "$node" ]]; then
+  echo "No running mila-code job found." >&2
+  echo "Start one with: mila code . --persist ..." >&2
+  exit 1
+fi
+
+[[ "$node" == *.* ]] || node="${node}.server.mila.quebec"
+
+# Use the existing cn-???? SSH rule, which already contains ProxyJump mila.
+exec ssh -o BatchMode=yes -o RequestTTY=no \
+  -W "localhost:${port}" "$node"

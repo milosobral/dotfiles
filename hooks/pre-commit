@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Refuse commits that add something that looks like a secret.
+# Enabled by install.sh (git config core.hooksPath hooks).
+# Bypass for a false positive: git commit --no-verify
+
+added="$(git diff --cached --no-color -U0 -- . ':(exclude)hooks/pre-commit' ':(exclude)*.example' \
+    | grep -E '^\+[^+]' || true)"
+
+hits="$(printf '%s\n' "$added" | grep -nEi \
+    -e '(token|secret|passw(or)?d|api_?key)[a-z0-9_]*[[:space:]]*[=:][[:space:]]*["'"'"']?[A-Za-z0-9+/_.-]{12,}' \
+    -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
+    -e '\b(ghp|gho|github_pat|sk-|xox[baprs]-)[A-Za-z0-9_-]{16,}' \
+    || true)"
+
+if [ -n "$hits" ]; then
+    echo "pre-commit: this commit seems to add a secret:" >&2
+    printf '%s\n' "$hits" | sed -E 's/^[0-9]+:\+//; s/([=:][[:space:]]*).*/\1<hidden>/' >&2
+    echo "Move it to ~/.secrets.zsh, or use --no-verify if this is a false positive." >&2
+    exit 1
+fi
