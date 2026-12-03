@@ -629,7 +629,7 @@ def render(report, label, verbose):
         start = start_line(min(group, key=lambda g: g["estimated_start"] or "9"), report, now)
         if start:
             print(f"    start  {start}")
-        if verbose and j["priority_parts"]:
+        if verbose and j["priority_parts"] and j["reason"] in ELIGIBLE:
             print(dim(f"    you    {breakdown_line(j['priority_parts'])}"))
             if j["ahead"]["median_priority_parts"]:
                 print(dim(f"    median ahead  {breakdown_line(j['ahead']['median_priority_parts'])}"
@@ -669,7 +669,7 @@ def remote(host, flags):
         except (OSError, subprocess.TimeoutExpired) as e:
             return {"cluster": host, "error": str(e)}
     try:
-        return json.loads(res.stdout)
+        return dict(json.loads(res.stdout), host=host)
     except ValueError:
         err = (res.stderr.strip().splitlines() or ["no output"])[-1]
         if res.returncode == 255:
