@@ -56,7 +56,7 @@ mila-attach() {
     fi
     ssh -O check mila 2>/dev/null || ssh mila true || return 1
     mila-job || return 1
-    dots-status
+    dots-status -q
     ssh -t mila-code "tmux new-session -A -s ${(q)session}"
 }
 
@@ -113,17 +113,21 @@ fwd() {
 # ---------------------------------------------------------------------------
 
 # Tell whether the Mila checkout is on the same commit as the laptop.
+# With -q, stay silent when everything is in sync (used by mila-attach).
 dots-status() {
-    local here there
+    local here there ok=1
     here="$(git -C "$DOTFILES" rev-parse HEAD 2>/dev/null)"
     there="$(ssh -n mila "git -C $MILA_DOTFILES rev-parse HEAD" 2>/dev/null)"
     if [[ -z "$there" ]]; then
-        echo "dotfiles: no checkout found on Mila ($MILA_DOTFILES)."
+        echo "dotfiles: could not read the Mila checkout ($MILA_DOTFILES). Is the Mila connection up?"; ok=0
     elif [[ "$here" != "$there" ]]; then
-        echo "dotfiles: Mila is on a different commit than the laptop. Run dots-sync."
+        echo "dotfiles: Mila is on a different commit than the laptop. Run dots-sync."; ok=0
     fi
     if [[ -n "$(git -C "$DOTFILES" status --porcelain 2>/dev/null)" ]]; then
-        echo "dotfiles: uncommitted changes on the laptop."
+        echo "dotfiles: uncommitted changes on the laptop."; ok=0
+    fi
+    if (( ok )) && [[ "$1" != -q ]]; then
+        echo "dotfiles: laptop and Mila are in sync (${here[1,7]}), nothing uncommitted."
     fi
 }
 
