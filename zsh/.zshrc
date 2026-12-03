@@ -36,6 +36,11 @@ autoload -Uz compinit && compinit
 zinit cdreplay -q
 
 # ---- Keys ----
+# Bare Ctrl+s normally freezes terminal output until Ctrl+q (XON/XOFF flow
+# control). Turn that off so a stray Ctrl+s cannot hang the terminal.
+[[ -t 0 ]] && stty -ixon
+setopt no_flow_control
+
 bindkey -v
 # Ctrl+Backspace is sent as C-W by Alacritty and deletes the previous word.
 bindkey -M viins '^H' backward-kill-word
