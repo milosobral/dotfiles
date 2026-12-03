@@ -8,6 +8,8 @@
 - `<Leader>c` → Open a new window
 - `Ctrl + l` → Go to the window on the right
 - `Ctrl + h` → Go to the window on the left
+- `<Leader>k` / `<Leader>j` → Split side by side / stacked
+- `<Leader>K` → Split side by side; from nvim, opens nvim in the open file's folder
 
 ### Copy-Paste
 - `<Leader>[` → Open a prompt as a buffer to copy-paste in the terminal
@@ -15,35 +17,38 @@
 ---
 
 ## Neovim
-### Leader Key
-- `<Leader>` → `Space`
-
-### Buffer Management
-- `<Leader><Leader>` → Search open buffers
-- `<Tab>` → Select buffer
-- `Ctrl + d` → Close selected buffers
+Config: `nvim/init.lua`. `<Leader>` → `Space`
 
 ### Search
-- `<Leader>s` → Search
-  - `f` → Search files in the current project
-  - `n` → Search Neovim config files
+- `<Leader>sf` → Find a file in the project
+- `<Leader>sg` → Search text in the project (live grep)
+- `<Leader>sw` → Search the word under the cursor
+- `<Leader>sr` → Reopen the last search
+- `<Leader>sh` → Search help
+- `<Leader><Leader>` → Open buffers; `Ctrl + d` closes the highlighted one
+- In a search: `Ctrl + n` / `Ctrl + p` move, `Enter` opens, `Esc` closes
 
-### AI Commands
-- `<Leader>a` → Avante
-  - `a` → Open the chat window
-  - `e` → Edit selected code with another prompt
-  - `Ctrl + f` → Accept the Copilot suggestion
+### Git changes
+- `]h` / `[h` → Next / previous changed block
+- `<Leader>go` → Toggle an inline diff of the changes
 
-### Window Options
-- `Ctrl + w` → Open window options
-  - `v` → Vertical split
-  - `|` → Set the current window to maximum width
-  - `=` → Set all windows to equal width
+### Markdown
+- `<Leader>m` → Toggle the rendered view
 
-### Navigation
-- `Ctrl + k` → Go to the window to the right
-- `Ctrl + j` → Go to the window to the left
-- `[[` / `]]` → Go to the previous/next function start
+### Python (needs `uv tool install ty`)
+- `gd` → Go to definition
+- `grr` → List references
+- `K` → Show documentation
+- `Ctrl + o` → Jump back
+
+### Windows
+- `<Leader>wv` → Vertical split
+- `<Leader>wz` → Set the current window to maximum width
+- `<Leader>w=` → Set all windows to equal width
+- `Ctrl + w` then `h` / `j` / `k` / `l` → Move between windows
+
+### Plugins
+- `:lua vim.pack.update()` → Check for plugin updates; `:write` accepts them
 
 ---
 

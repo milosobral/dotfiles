@@ -5,7 +5,7 @@
 #   2. Installs missing command-line tools into ~/.local.
 #   3. Bootstraps the tmux plugin manager.
 #
-# zsh plugins (zinit) and nvim plugins (lazy.nvim) install themselves the
+# zsh plugins (zinit) and nvim plugins (vim.pack) install themselves the
 # first time zsh / nvim starts.
 
 set -euo pipefail
@@ -77,12 +77,12 @@ say "Tools (installed into ~/.local only when missing)"
 mkdir -p "$BIN" "$OPT"
 export PATH="$BIN:$PATH"
 
-# nvim: the config needs 0.10 or newer.
+# nvim: the config needs 0.12 or newer (built-in plugin manager).
 nvim_ok() {
     have nvim || return 1
     local minor
     minor="$(nvim --version | head -n 1 | sed -E 's/^NVIM v[0-9]+\.([0-9]+).*/\1/')"
-    [ "${minor:-0}" -ge 10 ]
+    [ "${minor:-0}" -ge 12 ]
 }
 if nvim_ok; then
     note "ok       nvim ($(nvim --version | head -n 1))"
@@ -110,7 +110,7 @@ else
     note "install  zoxide ($("$BIN/zoxide" --version))"
 fi
 
-# ripgrep and fd: used by the nvim fuzzy finder.
+# ripgrep: used by the nvim fuzzy finder. fd: no longer used by nvim.
 RG_VERSION=14.1.1
 FD_VERSION=10.2.0
 if have rg; then
