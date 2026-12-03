@@ -41,6 +41,9 @@ zinit cdreplay -q
 [[ -t 0 ]] && stty -ixon
 setopt no_flow_control
 
+# No terminal bell from the shell: not on completion, history or editing errors.
+setopt no_beep no_list_beep no_hist_beep
+
 # Standard (emacs-style) line editing: no vi modes, Esc does nothing special.
 bindkey -e
 
