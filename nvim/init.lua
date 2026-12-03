@@ -126,3 +126,9 @@ vim.api.nvim_create_autocmd("TextYankPost", {
 		vim.hl.on_yank()
 	end,
 })
+
+-- Publish the open file's folder as the terminal title. tmux reads it so that
+-- prefix + K can open a second nvim beside this one in the same folder.
+vim.o.title = true
+vim.o.titlelen = 0 -- never shorten it
+vim.o.titlestring = "%{expand('%:p:h')}"
