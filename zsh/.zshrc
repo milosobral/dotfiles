@@ -14,6 +14,18 @@ export DOTFILES="${${(%):-%x}:A:h:h}"
 
 export PATH="$HOME/.local/bin:$PATH"
 
+# On Mila, Lmod exports FPATH for ksh, which replaces zsh's own function path
+# and hides compinit. Put the system function directories back when missing.
+if [[ -z "$(print -l ${^fpath}/compinit(N))" ]]; then
+  fpath+=(
+    /usr/local/share/zsh/site-functions(/N)
+    /usr/share/zsh/vendor-functions(/N)
+    /usr/share/zsh/vendor-completions(/N)
+    /usr/share/zsh/site-functions(/N)
+    /usr/share/zsh/functions/*(/N)
+  )
+fi
+
 # ---- Plugins (zinit installs itself and the plugins on first launch) ----
 ZINIT_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}/zinit/zinit.git"
 if [ ! -d "$ZINIT_HOME" ]; then
