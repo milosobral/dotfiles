@@ -10,6 +10,7 @@ if [[ -z "$(print -l ${^fpath}/compinit(N))" ]]; then
     /usr/share/zsh/vendor-completions(/N)
     /usr/share/zsh/site-functions(/N)
     /usr/share/zsh/functions/*(/N)
+    /usr/share/zsh/functions/*/*(/N)
   )
 fi
 
