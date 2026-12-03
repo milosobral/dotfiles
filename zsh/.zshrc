@@ -41,15 +41,28 @@ zinit cdreplay -q
 [[ -t 0 ]] && stty -ixon
 setopt no_flow_control
 
-bindkey -v
-# Ctrl+Backspace is sent as C-W by Alacritty and deletes the previous word.
-bindkey -M viins '^H' backward-kill-word
-bindkey -M viins '^W' backward-kill-word
-bindkey -M viins '^?' vi-backward-delete-char
-bindkey -M viins $'\e[127;5u' backward-kill-word
+# Standard (emacs-style) line editing: no vi modes, Esc does nothing special.
+bindkey -e
+
+# Word operations stop at / . - = instead of swallowing a whole path.
+WORDCHARS='*?_[]~&;!#$%^(){}<>'
+
+# Built in with these keys: Ctrl+a / Ctrl+e (start / end of line),
+# Ctrl+w (delete previous word), Ctrl+u (delete line), Ctrl+k (delete to end).
+# Ctrl+Backspace: Alacritty sends it as Ctrl+w; other terminals send Ctrl+h.
+bindkey '^H' backward-kill-word
+bindkey '^[[3;5~' kill-word            # Ctrl+Delete
+bindkey '^[[1;5D' backward-word        # Ctrl+Left
+bindkey '^[[1;5C' forward-word         # Ctrl+Right
+bindkey '^[[H'  beginning-of-line      # Home
+bindkey '^[OH'  beginning-of-line
+bindkey '^[[1~' beginning-of-line
+bindkey '^[[F'  end-of-line            # End
+bindkey '^[OF'  end-of-line
+bindkey '^[[4~' end-of-line
+bindkey '^[[3~' delete-char            # Delete
+
 bindkey '^f' autosuggest-accept
-bindkey '^a' beginning-of-line
-bindkey '^e' end-of-line
 bindkey '^p' history-search-backward
 bindkey '^n' history-search-forward
 
