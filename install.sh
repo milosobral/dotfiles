@@ -51,6 +51,7 @@ fetch_tar() {
 # ---------------------------------------------------------------------------
 say "Linking configs ($MACHINE)"
 link zsh/.zshrc      "$HOME/.zshrc"
+link zsh/.zshenv     "$HOME/.zshenv"
 link .p10k.zsh       "$HOME/.p10k.zsh"
 link tmux/tmux.conf  "$HOME/.tmux.conf"
 link nvim            "$HOME/.config/nvim"
