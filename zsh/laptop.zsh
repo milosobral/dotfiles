@@ -58,6 +58,13 @@ mila-attach() {
         echo "You are inside the local tmux. Run mila-attach in a separate terminal window." >&2
         return 1
     fi
+    # A shared connection can look alive locally while the network under it is
+    # gone (after sleep or a network change). Probe it for real; if it does not
+    # answer within 8 seconds, drop it and log in again.
+    if ssh -O check mila 2>/dev/null && ! timeout 8 ssh -n mila true 2>/dev/null; then
+        echo "The Mila connection is stale; closing it and logging in again."
+        ssh -O exit mila 2>/dev/null
+    fi
     ssh -O check mila 2>/dev/null || ssh mila true || return 1
     mila-job || return 1
     dots-status -q
