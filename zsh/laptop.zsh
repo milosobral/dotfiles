@@ -42,9 +42,10 @@ MILA_JOB_FLAGS=(-c 8 --mem 32G --time=5-00:00:00 --partition=main-cpu)
 # Where the dotfiles repo is cloned on Mila and on the DRAC clusters.
 MILA_DOTFILES='~/dotfiles'
 
-# DRAC clusters that have a checkout, one name per home directory (Trillium
+# Other clusters that have a checkout (DRAC, and Mila's Lynx, which is set up
+# the same way), one name per home directory (Trillium
 # and Trillium GPU share theirs). They are reached from the Mila compute node.
-DRAC_HOSTS=(trillium tamia)
+DRAC_HOSTS=(trillium tamia lynx)
 
 # Single entry point for Mila. Run it in its own terminal window, outside the
 # local tmux. It:

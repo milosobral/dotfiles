@@ -1,4 +1,5 @@
-# Interactive bash on the DRAC / Alliance clusters (Trillium, Tamia, ...).
+# Interactive bash on the DRAC / Alliance clusters (Trillium, Tamia, ...) and
+# on Lynx (Mila), which is set up the same way and also sets $CC_CLUSTER.
 #
 # install.sh adds one line at the end of ~/.bashrc that sources this file, so
 # the lines each site puts in ~/.bashrc stay as they are. These clusters keep

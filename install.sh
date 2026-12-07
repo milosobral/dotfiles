@@ -5,7 +5,7 @@
 #   2. Installs missing command-line tools into ~/.local.
 #   3. Bootstraps the tmux plugin manager.
 #
-# On DRAC clusters (Trillium, Tamia, ...) it only does a small part of step 1:
+# On DRAC clusters (Trillium, Tamia, ...) and on Lynx it only does a small part of step 1:
 # bash stays the shell, and nothing is downloaded. See the "drac" block.
 #
 # zsh plugins (zinit) and nvim plugins (vim.pack) install themselves the

@@ -22,4 +22,4 @@ alias ollama='module load anaconda/3 && conda activate ollama && ollama'
 
 # Clusters that `whyqueue -a` also asks, over the ssh connections opened from
 # this node (see ~/.ssh/config). Mila itself is always included.
-export WHYQUEUE_CLUSTERS="trillium trillium-gpu tamia"
+export WHYQUEUE_CLUSTERS="trillium trillium-gpu tamia lynx"

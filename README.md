@@ -2,7 +2,7 @@
 
 Terminal setup shared between the laptop and the Mila cluster: zsh
 (Powerlevel10k, zinit), tmux, Neovim and Alacritty. The DRAC clusters
-(Trillium, Tamia) get a deliberately small part of it: a bash config and
+(Trillium, Tamia) and Lynx get a deliberately small part of it: a bash config and
 `whyqueue`.
 
 ## Install on a machine
@@ -21,7 +21,7 @@ cd ~/dotfiles && ./install.sh
 zsh plugins and nvim plugins install themselves on first launch. Then fill in
 `~/.secrets.zsh` (created from `secrets.zsh.example`) and open a new shell.
 
-On a DRAC cluster, clone over https (`git clone
+On a DRAC cluster or Lynx, clone over https (`git clone
 https://github.com/milosobral/dotfiles.git ~/dotfiles`) and run the same
 `./install.sh`. There it only links `whyqueue` into `~/.local/bin` and adds
 one line at the end of `~/.bashrc` (after a backup) that loads
