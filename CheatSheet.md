@@ -61,3 +61,12 @@ Config: `nvim/init.lua`. `<Leader>` → `Space`
 ### Navigation with Zoxide
 - `cd <partial_name>` → Change directory using a partial name (autocompleted by Zoxide)
 
+---
+
+## Voice Dictation (Laptop)
+Config: `voxtype/config.toml` (Voxtype + Parakeet v3 + `gnome-voxtype-indicator`).
+- Hold `Right Ctrl` → Record speech (red trace + Listening pill at top center)
+- Release `Right Ctrl` → Transcribe locally and paste at cursor
+- `Esc` (while holding `Right Ctrl`) → Cancel recording
+
+

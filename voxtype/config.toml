@@ -1,0 +1,56 @@
+# Voxtype local voice dictation config (Ubuntu 24.04 / GNOME Wayland).
+# Linked to ~/.config/voxtype/config.toml by install.sh on laptops.
+#
+# Usage:
+#   Hold Right Ctrl  -> record (red trace + Listening pill via gnome-voxtype-indicator)
+#   Release          -> transcribe locally with Parakeet v3 and paste at cursor
+#   Esc (while held) -> cancel recording
+
+engine = "parakeet"
+state_file = "auto"
+
+[parakeet]
+model = "parakeet-tdt-0.6b-v3-int8"
+model_type = "tdt"
+threads = 8
+
+[hotkey]
+enabled = true
+key = "RIGHTCTRL"
+mode = "push_to_talk"
+cancel_key = "ESC"
+
+[audio.feedback]
+enabled = true
+theme = "subtle"
+volume = 0.6
+
+[output]
+mode = "paste"
+# Use ydotool (via /dev/uinput + ydotoold) instead of eitype so GNOME 46 never
+# blocks on the XDG RemoteDesktop portal dialog.
+driver_order = ["ydotool", "clipboard"]
+# Shift+Insert pastes reliably in both GNOME GUI apps and Alacritty/terminals,
+# and preserves Unicode / accented characters.
+paste_keys = "shift+insert"
+restore_clipboard = true
+restore_clipboard_delay_ms = 200
+fallback_to_clipboard = true
+
+[output.notification]
+on_recording_start = false
+on_recording_stop = false
+on_transcription = false
+on_no_speech = true
+
+[osd]
+# GNOME Shell does not implement wlr-layer-shell; visual recording feedback
+# is provided natively by the gnome-voxtype-indicator Shell extension.
+enabled = false
+
+[tray]
+# Disabled to avoid a duplicate top-bar icon alongside gnome-voxtype-indicator.
+enabled = false
+
+[text]
+filter_filler_words = true

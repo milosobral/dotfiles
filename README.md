@@ -41,6 +41,7 @@ one line at the end of `~/.bashrc` (after a backup) that loads
 | `tmux/tmux.conf` | Shared tmux config, with a `%if` block for Mila | everywhere |
 | `nvim/` | Neovim config | everywhere |
 | `alacritty/` | Terminal config | laptop |
+| `voxtype/` | Local hold-to-talk voice dictation config (`Parakeet v3`) and Ubuntu setup helper | laptop |
 | `bin/mila-code-proxy` | ssh proxy that finds the running `mila-code` job | laptop |
 | `secrets.zsh.example` | Template for the untracked `~/.secrets.zsh` | everywhere |
 | `hooks/pre-commit` | Refuses commits that look like they add a secret | everywhere |
@@ -58,6 +59,7 @@ The shared `.zshrc` picks `laptop.zsh` or `mila.zsh` from the hostname.
 | `whyqueue -a` | Mila node | The same for Mila and every DRAC cluster with an open ssh connection |
 | `dots-status` | laptop | Says whether Mila and the laptop are on the same commit |
 | prefix `Ctrl+s` / `Ctrl+r` | tmux | Save / restore the tmux layout (also auto-saved every 15 minutes) |
+| hold `Right Ctrl` (`Esc` cancels) | laptop | Hold-to-talk local dictation (Voxtype + Parakeet v3), pastes at cursor |
 
 ## Changing a config
 

@@ -87,6 +87,9 @@ link nvim            "$HOME/.config/nvim"
 
 if [ "$MACHINE" = laptop ]; then
     link alacritty/alacritty.toml "$HOME/.config/alacritty/alacritty.toml"
+    link voxtype/config.toml      "$HOME/.config/voxtype/config.toml"
+    link voxtype/ydotoold.service "$HOME/.config/systemd/user/ydotoold.service"
+    link voxtype/voxtype-dropin.conf "$HOME/.config/systemd/user/voxtype.service.d/10-dotfiles.conf"
     link bin/mila-code-proxy      "$BIN/mila-code-proxy"
 else
     link bash/mila.bashrc "$HOME/.bashrc"
@@ -158,6 +161,70 @@ else
         "$OPT/fd" --strip-components=1
     ln -sf "$OPT/fd/fd" "$BIN/fd"
     note "install  fd ($("$BIN/fd" --version))"
+fi
+
+# ---------------------------------------------------------------------------
+if [ "$MACHINE" = laptop ]; then
+    say "Voice dictation (voxtype + GNOME indicator)"
+    VOXTYPE_VERSION=1.3.2
+    VOXTYPE_MODEL=parakeet-tdt-0.6b-v3-int8
+
+    if have voxtype; then
+        note "ok       voxtype ($(voxtype --version))"
+    else
+        VOXTYPE_SIMD=avx2
+        grep -qw avx512f /proc/cpuinfo 2>/dev/null && VOXTYPE_SIMD=avx512
+        VOXTYPE_ASSET="voxtype-${VOXTYPE_VERSION}-linux-x86_64-onnx-${VOXTYPE_SIMD}"
+        mkdir -p "$OPT/voxtype"
+        curl -fsSL "https://github.com/peteonrails/voxtype/releases/download/v${VOXTYPE_VERSION}/${VOXTYPE_ASSET}" \
+            -o "$OPT/voxtype/voxtype"
+        chmod +x "$OPT/voxtype/voxtype"
+        ln -sf "$OPT/voxtype/voxtype" "$BIN/voxtype"
+        note "install  voxtype ($("$BIN/voxtype" --version), onnx-${VOXTYPE_SIMD})"
+    fi
+
+    YDOTOOL_VERSION=1.0.4
+    if have ydotool && have ydotoold; then
+        note "ok       ydotool + ydotoold"
+    else
+        curl -fsSL "https://github.com/ReimuNotMoe/ydotool/releases/download/v${YDOTOOL_VERSION}/ydotool-release-ubuntu-latest" \
+            -o "$BIN/ydotool"
+        curl -fsSL "https://github.com/ReimuNotMoe/ydotool/releases/download/v${YDOTOOL_VERSION}/ydotoold-release-ubuntu-latest" \
+            -o "$BIN/ydotoold"
+        chmod +x "$BIN/ydotool" "$BIN/ydotoold"
+        note "install  ydotool + ydotoold v${YDOTOOL_VERSION}"
+    fi
+
+    if [ -d "$HOME/.local/share/voxtype/models/$VOXTYPE_MODEL" ]; then
+        note "ok       model $VOXTYPE_MODEL"
+    else
+        "$BIN/voxtype" setup --download --model "$VOXTYPE_MODEL" --no-post-install
+        note "install  model $VOXTYPE_MODEL"
+    fi
+
+    if have gnome-extensions; then
+        EXT_UUID="voxtype-indicator@theophilediot.github.io"
+        if [ -d "$HOME/.local/share/gnome-shell/extensions/$EXT_UUID" ]; then
+            note "ok       GNOME extension $EXT_UUID"
+        else
+            EXT_TMP="$(mktemp -d)"
+            git clone -q --depth 1 https://github.com/TheophileDiot/gnome-voxtype-indicator "$EXT_TMP"
+            make -s -C "$EXT_TMP" install >/dev/null
+            rm -rf "$EXT_TMP"
+            note "install  GNOME extension $EXT_UUID (log out/in, then enable it)"
+        fi
+    fi
+
+    if [ -f "$HOME/.config/systemd/user/voxtype.service" ]; then
+        note "ok       systemd user service voxtype.service"
+    elif have systemctl; then
+        "$BIN/voxtype" setup systemd >/dev/null 2>&1 || true
+        note "install  systemd user service voxtype.service"
+    fi
+
+    if ! have wl-copy || [ ! -w /dev/uinput ] || ! id -nG "$USER" | grep -qw input; then
+        note "todo     run ./voxtype/setup-ubuntu.sh once (uses sudo) for wl-clipboard, /dev/uinput, and input group"
+    fi
 fi
 
 # ---------------------------------------------------------------------------

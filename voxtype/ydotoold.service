@@ -1,0 +1,13 @@
+[Unit]
+Description=ydotool virtual input daemon (uinput)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ydotoold --socket-path=%t/.ydotool_socket --socket-perm=0600
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
