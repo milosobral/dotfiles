@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# wt-clean: audit and safely prune clean/merged agent git worktrees
+# (scans .worktrees/ and .claude/worktrees/). Dry-run by default.
+#
+# Usage:
+#   wt-clean [--apply] [--include-unmerged] [--all | REPO ...]
+#
+# Options:
+#   --apply             Actually remove clean merged worktrees (default: dry-run)
+#   --include-unmerged  With --apply, also remove clean unmerged worktrees (never dirty ones)
+#   --all               Scan default repos (pretraining, sham-pretraining-analysis, cubist, sham, dotfiles)
+
+set -euo pipefail
+
+APPLY=0
+INCLUDE_UNMERGED=0
+REPOS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --apply)            APPLY=1; shift ;;
+        --include-unmerged) INCLUDE_UNMERGED=1; shift ;;
+        --all)
+            for name in pretraining sham-pretraining-analysis cubist sham dotfiles; do
+                [ -d "$HOME/$name/.git" ] && REPOS+=("$HOME/$name")
+            done
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        *) REPOS+=("$1"); shift ;;
+    esac
+done
+
+if [ ${#REPOS[@]} -eq 0 ]; then
+    REPOS+=("$(git rev-parse --show-toplevel)")
+fi
+
+python3 - "$APPLY" "$INCLUDE_UNMERGED" "${REPOS[@]}" <<'PY'
+import os, subprocess, sys
+
+apply_changes = sys.argv[1] == "1"
+include_unmerged = sys.argv[2] == "1"
+repos = sys.argv[3:]
+
+def run(cmd):
+    return subprocess.run(cmd, text=True, capture_output=True)
+
+for repo in repos:
+    repo = os.path.abspath(repo)
+    base_branch = run(["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+    wt_out = run(["git", "-C", repo, "worktree", "list", "--porcelain"]).stdout
+    entries, cur = [], {}
+    for line in wt_out.splitlines():
+        if line.startswith("worktree "):
+            if cur: entries.append(cur)
+            cur = {"path": line.split(" ", 1)[1]}
+        elif line.startswith("branch "):
+            cur["branch"] = line.split(" ", 1)[1].replace("refs/heads/", "")
+        elif line == "detached":
+            cur["branch"] = "(detached)"
+    if cur: entries.append(cur)
+
+    agent_wts = [
+        e for e in entries
+        if e["path"] != repo and ("/.worktrees/" in e["path"] or "/.claude/worktrees/" in e["path"])
+    ]
+    if not agent_wts:
+        print(f"{os.path.basename(repo)}: 0 agent worktrees")
+        continue
+
+    removed = kept_dirty = kept_unmerged = clean_merged = 0
+    print(f"=== {os.path.basename(repo)} (base: {base_branch}, {len(agent_wts)} agent worktrees) ===")
+    for e in agent_wts:
+        p = e["path"]
+        br = e.get("branch", "(unknown)")
+        if not os.path.exists(p):
+            print(f"  MISSING  {os.path.basename(p)} [{br}]")
+            continue
+        st = run(["git", "-C", p, "status", "--porcelain"]).stdout.strip()
+        if st:
+            kept_dirty += 1
+            print(f"  DIRTY    {os.path.basename(p)} [{br}] ({len(st.splitlines())} files) -> KEEP")
+            continue
+        # Check if worktree HEAD is ancestor of base_branch or origin/<base_branch> or main
+        wt_sha = run(["git", "-C", p, "rev-parse", "HEAD"]).stdout.strip()
+        merged = False
+        for ref in (base_branch, f"origin/{base_branch}", "main", "origin/main"):
+            if wt_sha and run(["git", "-C", repo, "merge-base", "--is-ancestor", wt_sha, ref]).returncode == 0:
+                merged = True
+                break
+        if merged:
+            clean_merged += 1
+            if apply_changes:
+                r = run(["git", "-C", repo, "worktree", "remove", p])
+                status = "REMOVED" if r.returncode == 0 else f"ERR ({r.stderr.strip()})"
+                if r.returncode == 0: removed += 1
+            else:
+                status = "WOULD REMOVE (merged)"
+            print(f"  CLEAN    {os.path.basename(p)} [{br}] -> {status}")
+        else:
+            if apply_changes and include_unmerged:
+                r = run(["git", "-C", repo, "worktree", "remove", p])
+                status = "REMOVED (unmerged)" if r.returncode == 0 else f"ERR ({r.stderr.strip()})"
+                if r.returncode == 0: removed += 1
+            else:
+                kept_unmerged += 1
+                status = "KEEP (clean, unmerged commits)"
+            print(f"  CLEAN    {os.path.basename(p)} [{br}] -> {status}")
+
+    if apply_changes:
+        run(["git", "-C", repo, "worktree", "prune"])
+        print(f"  Summary: {removed} removed, {kept_unmerged} clean-unmerged kept, {kept_dirty} dirty kept")
+    else:
+        print(f"  Dry-run: {clean_merged} clean-merged removable, {kept_unmerged} clean-unmerged, {kept_dirty} dirty (re-run with --apply)")
+PY

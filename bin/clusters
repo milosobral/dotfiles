@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# clusters: from your PC, log the running mila-code job in to TamIA, Trillium
+# and Trillium-GPU in one go. Every 2FA prompt shows up in this terminal.
+#
+#   clusters            log in (prompts), then report
+#   clusters --status   report only
+#   clusters NODE ...   use this compute node instead of looking it up
+#
+# Needs a `mila` host in this PC's ~/.ssh/config. Runs ~/.local/bin/cluster-login
+# on the job's node. Docs: ~/dotfiles/bin/cluster-login.md
+set -u
+JOB_NAME="${MILA_CODE_JOB:-mila-code}"
+args=()
+node=""
+for a in "$@"; do
+    case "$a" in
+        --*) args+=("$a") ;;
+        *) node="$a" ;;
+    esac
+done
+if [ -z "$node" ]; then
+    jobs="$(ssh mila "squeue --me -h -t RUNNING -n $JOB_NAME --sort=-S -o '%i %N %S'")" || exit 1
+    if [ -z "$jobs" ]; then
+        echo "clusters: no running '$JOB_NAME' job on Mila" >&2
+        exit 1
+    fi
+    if [ "$(printf '%s\n' "$jobs" | wc -l)" -gt 1 ]; then
+        echo "clusters: several '$JOB_NAME' jobs, using the newest (pass a node to choose):" >&2
+        printf '  %s\n' "$jobs" >&2
+    fi
+    node="$(printf '%s\n' "$jobs" | head -1 | awk '{print $2}')"
+fi
+user="$(ssh -G mila 2>/dev/null | awk '/^user /{print $2}')"
+echo "== mila-code node: $node"
+exec ssh -t -J mila -l "$user" "$node" '~/.local/bin/cluster-login' "${args[@]+"${args[@]}"}"

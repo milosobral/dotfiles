@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# ask-agent: uniform non-interactive wrapper to call Claude Code, Antigravity,
+# or Codex as a cross-model subagent (read-only by default).
+#
+# Usage:
+#   ask-agent <claude|agy|codex> [options] -p "Prompt"
+#   echo "Prompt" | ask-agent <claude|agy|codex> [options]
+#
+# Options:
+#   --readonly          Read-only analysis/review mode (default)
+#   --edit              Allow file edits in the working directory
+#   --model MODEL       Override model name
+#   --add-dir DIR       Grant read access to an extra directory (repeatable)
+#   --cwd DIR           Run inside DIR
+#   --timeout SECS      Wall-clock timeout in seconds (default: 300)
+#   -p, --prompt TEXT   Prompt text (otherwise read from stdin)
+
+set -euo pipefail
+
+usage() {
+    sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+[ $# -ge 1 ] || usage 1
+case "$1" in -h|--help) usage 0 ;; esac
+
+AGENT="$1"; shift
+MODE="readonly"
+MODEL=""
+TIMEOUT=300
+CWD=""
+PROMPT=""
+ADD_DIRS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --readonly) MODE="readonly"; shift ;;
+        --edit)     MODE="edit"; shift ;;
+        --model)    MODEL="$2"; shift 2 ;;
+        --add-dir)  ADD_DIRS+=("$2"); shift 2 ;;
+        --cwd)      CWD="$2"; shift 2 ;;
+        --timeout)  TIMEOUT="$2"; shift 2 ;;
+        -p|--prompt) PROMPT="$2"; shift 2 ;;
+        -h|--help)  usage 0 ;;
+        *) echo "ask-agent: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$PROMPT" ]; then
+    if [ -t 0 ]; then
+        echo "ask-agent: provide -p PROMPT or pipe prompt on stdin" >&2
+        exit 2
+    fi
+    PROMPT="$(cat)"
+fi
+
+[ -n "$CWD" ] && cd "$CWD"
+
+if ! command -v "$AGENT" >/dev/null 2>&1; then
+    echo "ask-agent: '$AGENT' not found on PATH" >&2
+    exit 127
+fi
+
+cmd=()
+case "$AGENT" in
+    claude)
+        cmd=(claude -p --no-session-persistence --output-format text)
+        if [ "$MODE" = readonly ]; then
+            cmd+=(--permission-mode plan --tools "Read,Grep,Glob")
+        else
+            cmd+=(--permission-mode acceptEdits)
+        fi
+        [ -n "$MODEL" ] && cmd+=(--model "$MODEL")
+        for d in "${ADD_DIRS[@]}"; do cmd+=(--add-dir "$d"); done
+        cmd+=("$PROMPT")
+        ;;
+    agy)
+        cmd=(agy -p --disable-slash-commands --output-format text --print-timeout "${TIMEOUT}s")
+        if [ "$MODE" = readonly ]; then
+            cmd+=(--mode plan)
+        else
+            cmd+=(--mode accept-edits)
+        fi
+        [ -n "$MODEL" ] && cmd+=(--model "$MODEL")
+        for d in "${ADD_DIRS[@]}"; do cmd+=(--add-dir "$d"); done
+        cmd+=("$PROMPT")
+        ;;
+    codex)
+        cmd=(codex exec --ephemeral)
+        if [ "$MODE" = readonly ]; then
+            cmd+=(-s read-only -a never)
+        else
+            cmd+=(-s workspace-write -a never)
+        fi
+        [ -n "$MODEL" ] && cmd+=(-m "$MODEL")
+        for d in "${ADD_DIRS[@]}"; do cmd+=(--add-dir "$d"); done
+        cmd+=("$PROMPT")
+        ;;
+    *)
+        echo "ask-agent: unsupported agent '$AGENT' (expected claude, agy, or codex)" >&2
+        exit 2
+        ;;
+esac
+
+if command -v timeout >/dev/null 2>&1 && [ "$TIMEOUT" -gt 0 ]; then
+    exec timeout --foreground "${TIMEOUT}s" "${cmd[@]}"
+else
+    exec "${cmd[@]}"
+fi

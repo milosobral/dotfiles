@@ -85,12 +85,17 @@ link .p10k.zsh       "$HOME/.p10k.zsh"
 link tmux/tmux.conf  "$HOME/.tmux.conf"
 link nvim            "$HOME/.config/nvim"
 
+link bin/ask-agent    "$BIN/ask-agent"
+link bin/wt-agent     "$BIN/wt-agent"
+link bin/wt-clean     "$BIN/wt-clean"
+
 if [ "$MACHINE" = laptop ]; then
     link alacritty/alacritty.toml "$HOME/.config/alacritty/alacritty.toml"
     link voxtype/config.toml      "$HOME/.config/voxtype/config.toml"
     link voxtype/ydotoold.service "$HOME/.config/systemd/user/ydotoold.service"
     link voxtype/voxtype-dropin.conf "$HOME/.config/systemd/user/voxtype.service.d/10-dotfiles.conf"
     link bin/mila-code-proxy      "$BIN/mila-code-proxy"
+    link bin/clusters             "$BIN/clusters"
 else
     link bash/mila.bashrc "$HOME/.bashrc"
     link bin/whyqueue     "$BIN/whyqueue"
