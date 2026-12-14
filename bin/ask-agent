@@ -73,10 +73,10 @@ case "$AGENT" in
         fi
         [ -n "$MODEL" ] && cmd+=(--model "$MODEL")
         for d in "${ADD_DIRS[@]}"; do cmd+=(--add-dir "$d"); done
-        cmd+=("$PROMPT")
+        cmd+=(-- "$PROMPT")
         ;;
     agy)
-        cmd=(agy -p --disable-slash-commands --output-format text --print-timeout "${TIMEOUT}s")
+        cmd=(agy -p "$PROMPT" --disable-slash-commands --output-format text --print-timeout "${TIMEOUT}s")
         if [ "$MODE" = readonly ]; then
             cmd+=(--mode plan)
         else
@@ -84,7 +84,6 @@ case "$AGENT" in
         fi
         [ -n "$MODEL" ] && cmd+=(--model "$MODEL")
         for d in "${ADD_DIRS[@]}"; do cmd+=(--add-dir "$d"); done
-        cmd+=("$PROMPT")
         ;;
     codex)
         cmd=(codex exec --ephemeral)
