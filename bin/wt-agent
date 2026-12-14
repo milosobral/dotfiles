@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# wt-agent: create an isolated git worktree branched from the current working
+# branch and launch a fresh claude, agy, or codex session inside it.
+#
+# Usage:
+#   wt-agent <branch-name> [claude|agy|codex] [--base BRANCH] [--no-launch]
+#
+# Worktrees are created under <repo>/.worktrees/<slug> (auto-ignored via
+# .git/info/exclude so they never pollute git status).
+
+set -euo pipefail
+
+usage() {
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-0}"
+}
+
+[ $# -ge 1 ] || usage 1
+case "$1" in -h|--help) usage 0 ;; esac
+
+BRANCH="$1"; shift
+AGENT="claude"
+BASE=""
+LAUNCH=1
+
+if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
+    AGENT="$1"; shift
+fi
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --base)      BASE="$2"; shift 2 ;;
+        --no-launch) LAUNCH=0; shift ;;
+        -h|--help)   usage 0 ;;
+        *) echo "wt-agent: unknown argument: $1" >&2; exit 2 ;;
+    esac
+done
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+GIT_COMMON="$(git rev-parse --git-common-dir)"
+[ -n "$BASE" ] || BASE="$(git -C "$REPO_ROOT" rev-parse --abbrev-ref HEAD)"
+
+# Ensure .worktrees/ is excluded locally without touching repo .gitignore
+EXCLUDE="$GIT_COMMON/info/exclude"
+mkdir -p "$(dirname "$EXCLUDE")"
+grep -qxF ".worktrees/" "$EXCLUDE" 2>/dev/null || printf '\n.worktrees/\n' >> "$EXCLUDE"
+
+SLUG="${BRANCH//\//-}"
+WT_DIR="$REPO_ROOT/.worktrees/$SLUG"
+
+if [ -d "$WT_DIR" ]; then
+    echo "wt-agent: reusing existing worktree $WT_DIR" >&2
+else
+    mkdir -p "$REPO_ROOT/.worktrees"
+    if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+        git -C "$REPO_ROOT" worktree add "$WT_DIR" "$BRANCH"
+    else
+        git -C "$REPO_ROOT" worktree add -b "$BRANCH" "$WT_DIR" "$BASE"
+    fi
+fi
+
+echo "Worktree: $WT_DIR (branch: $BRANCH, base: $BASE)" >&2
+
+if [ "$LAUNCH" -eq 0 ]; then
+    printf '%s\n' "$WT_DIR"
+    exit 0
+fi
+
+cd "$WT_DIR"
+exec "$AGENT"
