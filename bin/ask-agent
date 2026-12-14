@@ -76,7 +76,7 @@ case "$AGENT" in
         cmd+=(-- "$PROMPT")
         ;;
     agy)
-        cmd=(agy -p "$PROMPT" --disable-slash-commands --output-format text --print-timeout "${TIMEOUT}s")
+        cmd=(agy -p "$PROMPT" --output-format text --print-timeout "${TIMEOUT}s")
         if [ "$MODE" = readonly ]; then
             cmd+=(--mode plan)
         else
