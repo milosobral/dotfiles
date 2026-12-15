@@ -96,6 +96,14 @@ if [ "$MACHINE" = laptop ]; then
     link voxtype/voxtype-dropin.conf "$HOME/.config/systemd/user/voxtype.service.d/10-dotfiles.conf"
     link bin/mila-code-proxy      "$BIN/mila-code-proxy"
     link bin/clusters             "$BIN/clusters"
+
+    # Herdr writes the rest of ~/.config/herdr-app itself, so only our own pieces are linked.
+    HERDR="$HOME/.config/herdr-app"
+    link herdr/layouts/custom.json              "$HERDR/layouts/custom.json"
+    link herdr/themes/catppuccin-macchiato.json "$HERDR/themes/catppuccin-macchiato.json"
+    for mod in custom-side custom-tabs usage; do
+        link "herdr/mods/$mod" "$HERDR/mods/$mod"
+    done
 else
     link bash/mila.bashrc "$HOME/.bashrc"
     link bin/whyqueue     "$BIN/whyqueue"
