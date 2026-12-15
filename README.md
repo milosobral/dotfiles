@@ -42,6 +42,7 @@ one line at the end of `~/.bashrc` (after a backup) that loads
 | `nvim/` | Neovim config | everywhere |
 | `alacritty/` | Terminal config | laptop |
 | `voxtype/` | Local hold-to-talk voice dictation config (`Parakeet v3`) and Ubuntu setup helper | laptop |
+| `herdr/` | Herdr app: `custom` layout, its sidebar/tab mods, a `usage` mod (Claude and Antigravity quotas in the sidebar), Catppuccin theme | laptop |
 | `bin/mila-code-proxy` | ssh proxy that finds the running `mila-code` job | laptop |
 | `secrets.zsh.example` | Template for the untracked `~/.secrets.zsh` | everywhere |
 | `hooks/pre-commit` | Refuses commits that look like they add a secret | everywhere |
