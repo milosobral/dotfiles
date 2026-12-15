@@ -47,8 +47,20 @@ MILA_DOTFILES='~/dotfiles'
 # and Trillium GPU share theirs). They are reached from the Mila compute node.
 DRAC_HOSTS=(trillium tamia lynx)
 
-# Single entry point for Mila. Run it in its own terminal window, outside the
-# local tmux. It:
+# Redo the Mila login (2FA) if the shared connection is gone. A shared
+# connection can look alive locally while the network under it is gone (after
+# sleep or a network change), so probe it for real; if it does not answer
+# within 8 seconds, drop it and log in again.
+mila-login() {
+    if ssh -O check mila 2>/dev/null && ! timeout 8 ssh -n mila true 2>/dev/null; then
+        echo "The Mila connection is stale; closing it and logging in again."
+        ssh -O exit mila 2>/dev/null
+    fi
+    ssh -O check mila 2>/dev/null || ssh mila true
+}
+
+# Single entry point for Mila with tmux. Run it in its own terminal window,
+# outside the local tmux. It:
 #   1. redoes the Mila login (2FA) if the shared connection is gone,
 #   2. submits the mila-code job if none is running, and waits for it,
 #   3. attaches to (or creates) the persistent tmux on the compute node.
@@ -59,17 +71,32 @@ mila-attach() {
         echo "You are inside the local tmux. Run mila-attach in a separate terminal window." >&2
         return 1
     fi
-    # A shared connection can look alive locally while the network under it is
-    # gone (after sleep or a network change). Probe it for real; if it does not
-    # answer within 8 seconds, drop it and log in again.
-    if ssh -O check mila 2>/dev/null && ! timeout 8 ssh -n mila true 2>/dev/null; then
-        echo "The Mila connection is stale; closing it and logging in again."
-        ssh -O exit mila 2>/dev/null
-    fi
-    ssh -O check mila 2>/dev/null || ssh mila true || return 1
+    mila-login || return 1
     mila-job || return 1
     dots-status -q
     ssh -t mila-code "tmux new-session -A -s ${(q)session}"
+}
+
+# Same as mila-attach, but for Herdr: the compute node is the Herdr machine
+# `mila-code` (added once with `hc machine add mila-code`), whose herdr-core
+# keeps the terminals alive. Run it from any terminal. After the login and the
+# job, it reconnects the machine if needed and shows its space in the Herdr
+# window, creating one named after the argument (default: mila) if none exists.
+mila-herdr() {
+    local name="${1:-mila}" space
+
+    mila-login || return 1
+    mila-job || return 1
+    dots-status -q
+    if [[ "$(hc machine ls --json | jq -r '.machines[] | select(.name == "mila-code") | .state')" != connected ]]; then
+        hc machine login mila-code || return 1
+    fi
+    space="$(herdr-app ls | jq -r '[.spaces[] | select(.machine == "mila-code")][0].id // empty')"
+    if [[ -n "$space" ]]; then
+        herdr-app do space.select --id "$space" >/dev/null
+    else
+        herdr-app do space.new --machine mila-code --name "$name" >/dev/null
+    fi
 }
 
 # Make sure a mila-code job is running: submit one if there is none, then wait

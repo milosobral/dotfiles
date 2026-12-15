@@ -32,7 +32,7 @@ one line at the end of `~/.bashrc` (after a backup) that loads
 | Path | What | Where it is used |
 |---|---|---|
 | `zsh/.zshrc` | Shared shell config | everywhere |
-| `zsh/laptop.zsh` | conda, nvm, Mila helpers (`mila-attach`, `fwd`, `dots-sync`) | laptop |
+| `zsh/laptop.zsh` | conda, nvm, Mila helpers (`mila-attach`, `mila-herdr`, `fwd`, `dots-sync`) | laptop |
 | `zsh/mila.zsh` | Mila aliases, list of clusters for `whyqueue -a` | Mila nodes |
 | `shell/cluster.sh` | Aliases shared by all clusters (`squeue` format, `ll`, `cdrun`) | Mila and DRAC |
 | `bash/mila.bashrc` | Hands interactive bash over to zsh | Mila nodes |
@@ -53,6 +53,7 @@ The shared `.zshrc` picks `laptop.zsh` or `mila.zsh` from the hostname.
 | Command | Where | What it does |
 |---|---|---|
 | `mila-attach` | laptop, in its own terminal window | Mila login if needed, starts the `mila-code` job if none runs, attaches to the tmux on the compute node |
+| `mila-herdr` | laptop, any terminal | Same login and job steps, then reconnects the `mila-code` Herdr machine and shows its space in the Herdr window (one-time setup: `hc machine add mila-code`) |
 | `fwd 8080` | laptop | Forwards a port from the compute node over the existing connection |
 | `dots-sync` | laptop | Pushes the dotfiles and pulls them on Mila and on the DRAC clusters connected from the Mila node |
 | `whyqueue` | any cluster | Why your jobs are pending: who is ahead, what is free, limits reached, estimated start |
